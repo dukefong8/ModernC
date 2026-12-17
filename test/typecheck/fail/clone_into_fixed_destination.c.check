@@ -1,0 +1,13 @@
+// EXPECT: expected a movable Slice
+// Clone replaces the destination backing, so the destination must be movable.
+#include "arena.h"
+
+typedef Slice(int) ints;
+typedef FixedSlice(int) fints;
+
+void use(Arena* arena) {
+  ints* src = New(arena, ints);
+  fints b = {0};
+  SliceFixed(arena, &b, 4);
+  Clone(arena, &b, src);
+}

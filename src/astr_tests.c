@@ -1,4 +1,5 @@
 #include "arena.h"
+#include "test_fork.h"
 #include "utest.h"
 
 UTEST(astr, split_leading_sep) {
@@ -499,4 +500,62 @@ UTEST(astr, substr_huge_len_clamps) {
   ASSERT_EQ(astr_substr(s, 2, 100).len, 3);
   ASSERT_EQ(astr_substr(s, 0, 5).len, 5);
   ASSERT_EQ(astr_substr(s, 5, 0).len, 0);
+}
+
+UTEST(astr, slice_clamps_end) {
+  astr s = astr("hello");
+  astr sub = astr_slice(s, 1, 100);
+  ASSERT_EQ(sub.len, 4);
+  ASSERT_TRUE(sub.data == s.data + 1);
+  ASSERT_EQ(astr_slice(s, 5, 5).len, 0);
+}
+
+UTEST(astr, substr_negative_bounds_trap) {
+#if defined(TEST_HAVE_FORK)
+  astr s = astr("hello");
+  for (int i = 0; i < 3; i++) {
+    pid_t pid = fork();
+    ASSERT_NE(pid, (pid_t)-1);
+    if (pid == 0) {
+      (void)freopen("/dev/null", "w", stderr);  // keep the assertion log quiet
+      if (i == 0)
+        (void)astr_substr(s, -1, 2);
+      else if (i == 1)
+        (void)astr_substr(s, 1, -1);
+      else
+        (void)astr_substr(s, 6, 1);
+      _exit(0);
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFSIGNALED(status));
+  }
+#else
+  UTEST_SKIP("fork is unavailable on this platform");
+#endif
+}
+
+UTEST(astr, slice_negative_bounds_trap) {
+#if defined(TEST_HAVE_FORK)
+  astr s = astr("hello");
+  for (int i = 0; i < 3; i++) {
+    pid_t pid = fork();
+    ASSERT_NE(pid, (pid_t)-1);
+    if (pid == 0) {
+      (void)freopen("/dev/null", "w", stderr);  // keep the assertion log quiet
+      if (i == 0)
+        (void)astr_slice(s, 0, -1);
+      else if (i == 1)
+        (void)astr_slice(s, 2, -5);
+      else
+        (void)astr_slice(s, -1, 2);
+      _exit(0);
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFSIGNALED(status));
+  }
+#else
+  UTEST_SKIP("fork is unavailable on this platform");
+#endif
 }

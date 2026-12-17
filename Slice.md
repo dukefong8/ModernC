@@ -66,7 +66,7 @@ All growth ends in `arena_slice_reserve` (exact `min_cap`; no-op when
 | `Pop(s, &out)` | either (structural) | `*out = data[--len]` iff non-empty | `bool`; `false` leaves `*out` untouched (nodiscard) |
 | `At(s, i)` | either (structural) | trap unless `0 <= i < len` | `T&` lvalue, valid across growth |
 | `Ix(s, ptr)` | either (structural) | trap unless `ptr` addresses an element within `len` | `isize` index; `At(s, Ix(s, p)) == *p` |
-| `Clone(arena, out, src[, start[, len]])` | either (structural) | shallow copy of `src[start:start+len]` (default full range) into fresh backing; replaces `out` backing (`NULL` when empty) | — (`do/while`) |
+| `Clone(arena, out, src[, start[, len]])` | either source; movable destination | shallow copy of `src[start:start+len]` (default full range) into fresh backing; replaces `out` backing (`NULL` when empty) | — (`do/while`) |
 | `SliceAtTip(arena, s)` | either | `true` iff immediate growth would not move (`cap == 0`, or backing ends at `arena->cur`) | `bool`; momentary — any later allocation can invalidate it |
 
 Counted fill after `Reserve` (room is guaranteed, so the `TryPush` result is
@@ -101,9 +101,9 @@ Argument evaluation: every macro binds each runtime argument (`arena`,
 | `a` is a real, non-empty, constant-extent C array (not pointer/VLA); element size nonzero; length/size fit `isize`; alignment is a power of two; stride is a multiple of alignment | `_Static_assert` in `_SliceAssertArray` | `SliceFromArray` |
 | Element type identity (`__builtin_types_compatible_p`: typedefs transparent, top-level qualifiers ignored, no conversions) | `_Static_assert` in `_AssertTypesCompatible` | `Pop` out-param, `SliceFromArray` dst-vs-array, `Clone` dst-vs-src, `Ix` pointer-vs-element |
 | Slot/base return type is `T*` | `__typeof__(*data) *` | `TryPush`/`Push` slots, `PushN` base; wrong-type stores are ordinary C assignment diagnostics |
-| Destination is a movable `Slice` | inlined `_Static_assert(_Generic(_kind, MovableKind: 1, …))` | `SliceFromArray`, `TryPush(arena, s)`, `Push`, `PushN`, `Reserve`; `FixedKind` or unknown hand-written tags fail; tagless descriptors fail on `(_kind)` member access |
+| Destination is a movable `Slice` | inlined `_Static_assert(_Generic(_kind, MovableKind: 1, …))` | `SliceFromArray`, `TryPush(arena, s)`, `Push`, `PushN`, `Reserve`, `Clone`; `FixedKind` or unknown hand-written tags fail; tagless descriptors fail on `(_kind)` member access |
 | Operation argument is a descriptor pointer | member access in the macro body | all ops; passing the descriptor by value is rejected |
-| 1-arg `TryPush` never grows | layout check only, no tag dispatch | structurally compatible descriptors (incl. unknown hand-written tags), like `Pop`/`Clone` |
+| 1-arg `TryPush` never grows | layout check only, no tag dispatch | structurally compatible descriptors (incl. unknown hand-written tags), like `Pop`; `Clone` accepts structural sources but requires a movable destination |
 
 ### 3.2 Runtime (`Assert`: active in release too; traps, logs only in debug)
 
@@ -204,13 +204,14 @@ equal (`N(N-1)/2`) in all patterns. Consequences:
 ```text
 make debug            # ASan+UBSan, -O0
 ./build/cmd           # full suite; --filter='slice.*' for slices
-make typecheck        # 18 pass (must compile, -Werror) + 29 fail (must reject)
+make typecheck        # 18 pass (must compile, -Werror) + 30 fail (must reject)
 CC='cc -std=c23' ./test/typecheck.sh
 CC='cosmocc -mcosmo' ./test/typecheck.sh
 ```
 
-Last recorded: **168 cases pass** (74 `slice.*`), **18 compiled, 29
-rejected** on all three toolchains, 0 build warnings.
+Last recorded: **174 cases pass** (74 `slice.*`), **18 compiled, 30 rejected** on
+all three toolchains, 0 build warnings. `src/oom_trap_tests.c` covers the `OOM_TRAP` personality
+in the normal test binary, alongside the longjmp and `OOM_NULL` tests in `arena_tests.c`.
 
 - `src/slice_tests.c`: construction (`SliceFromArray` ownership/scope,
   typed destination, over-aligned), empty edges (`New`-zeroed, empty
@@ -228,7 +229,7 @@ rejected** on all three toolchains, 0 build warnings.
   `multi_token_types`, `pop_typed`, `push_at_tip`, `push_no_grow`,
   `push_typed`, `pushn_typed`, `slice_classes_legal`, `struct_fields`,
   `trypush_ignored_compiles`, `trypush_no_arena_movable`.
-- Fixtures, fail (29): `SliceFromArray` misuse — `from_array_pointer`,
+- Fixtures, fail (30): `Clone` — `clone_into_fixed_destination`; `SliceFromArray` misuse — `from_array_pointer`,
   `from_array_pointer_to_array`, `from_array_vla`, `from_array_zero_length`,
   `from_array_type_mismatch`, `from_array_const_mismatch`,
   `from_array_const_destination`,

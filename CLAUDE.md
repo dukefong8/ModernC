@@ -18,7 +18,12 @@ make clean      # rm -rf build/
 make deps       # re-download all vendored headers into include/ (network; clobbers local edits)
 make watch      # requires `entr`: syntax-only recheck of every .c/.h on change
 make typecheck  # compile-only fixtures: which arena.h slice misuses must fail to compile
+make cdb        # requires `bear`: clean + record compile_commands.json
 ```
+
+`compile_commands.json` is generated and gitignored; `make cdb` currently runs `$(MAKE) clean`
+before invoking `bear -- make`, so a missing `bear` leaves the build deleted. Run `make cdb`
+after a fresh checkout to generate the compilation database.
 
 Run tests by running the binary — it executes the demos in `main()` first, then every `UTEST`
 case via `utest_main`, and its exit status is the test result:
@@ -43,44 +48,54 @@ header-only, `ARENA_INLINE` (always-inline static), and has two build-time perso
 by defines that also change `struct Arena`'s layout:
 
 - default: `arena_init(buf, size)` over a caller-supplied buffer (`malloc`'d or stack).
+  `arena_release` never frees caller buffers; for borrowed memory it only zeroes the `Arena`.
 - `-DOOM_COMMIT` (set by both make targets): `arena_init(NULL, size)` reserves `size` bytes of
   virtual address space with `PROT_NONE` mmap and commits `ARENA_COMMIT_PAGE_COUNT` pages at a
-  time via `mprotect`, so a multi-GB arena costs only the committed pages. `arena_release` munmaps
-  in this mode, `free`s otherwise.
+  time via `mprotect`, so a multi-GB arena costs only the committed pages. `arena_release`
+  munmaps self-reserved memory only.
 - `-DOOM_TRAP` removes the `jmp_buf *oom` field entirely and traps on OOM instead of longjmp.
+  `src/oom_trap_tests.c` covers this personality in the normal test binary by defining
+  `OOM_TRAP` before including `arena.h`; whole-project `-DOOM_TRAP` builds skip the longjmp tests.
 
 OOM policy is per-call and three-way: default is `longjmp` to the `jmp_buf` registered with
 `ArenaOOM(arena, jmpbuf)`; the `OOM_NULL` flag returns `NULL` instead; `OOM_TRAP` asserts. The
 `ArenaOOM` macro *must* stay a single controlling expression containing `setjmp` (hence the odd
 `_oom_result` temp) — the handler is cleared on fire, so it is one-shot.
 
-The API surface built on top: `New(arena, T[, n][, NO_INIT | OOM_NULL | src_ptr])` (`_Generic`
-selects copy-init when the 4th arg is a pointer), `Scoped(arena)` / `ScopedTo(arena, name)` for
+The API surface built on top: `New(arena, T[, n][, NO_INIT | OOM_NULL | src_ptr])`
+(`_Generic` selects copy-init only for an exact `T*` pointer, not `const T*`; combine flags
+with `(ArenaFlag){_NO_INIT | _OOM_NULL}`), `Scoped(arena)` / `ScopedTo(arena, name)` for
 data-stack-style temporaries, `Slice(T)` + `TryPush`/`Push`/`PushN`/`Reserve`/`Clone`/`SliceAtTip`,
-`arena_trim` for `trim_memory()`-style page reclaim, and the `astr` length-prefixed string
-family (`S(s)` for printf, `astr_split`/`astr_split_by_char` iterators, trim/slice/find/hash).
+and the `astr` length-prefixed string family (`S(s)` for printf,
+`astr_split`/`astr_split_by_char` iterators, trim/slice/find/hash). `arena_trim` is mentioned in
+older docs and the `cceddef` commit message but is not implemented.
 
-`Scoped` follows Goose's data-stack discipline: a child bump cursor over the parent's unused space,
-storage pushed in lifetime order, and the whole region above the parent's watermark dead at block
-exit (ASan-poisoned, and the pages the child committed handed back). The parent may allocate only to
-copy a result out; that copy lands below the child's storage and must be the block's last use,
-because a later child allocation would land inside it. `ScopedTo(arena, name)` keeps the parent
-visible for that copy-out form. There is no static check for the two cursors sharing one region —
-the compiler cannot prove what Goose's does — so the copy-out order is a caller obligation.
+`Scoped` follows Goose's data-stack discipline only as a child bump cursor over the parent's
+unused space: storage pushed in lifetime order is dead at block exit (ASan-poisoned, and under
+`OOM_COMMIT` child-committed pages above `parent->end` are decommitted). The parent may allocate
+only to copy a result out, but that copy lands at the child's base and overwrites the child's
+earliest storage, not below it; it must be the block's last use and its source must not be needed
+afterward. Do not grow a parent-owned slice or `astr` through the child: at-tip checks can extend
+or relocate it into child storage and leave parent descriptors pointing at dead data. There is no
+static check for the two cursors sharing one region, so copy-out order and cross-cursor discipline
+are caller obligations. `longjmp`/`abort` (including `ArenaOOM`) skips cleanup and does not poison
+or decommit child storage.
 
 `Push(arena, s)` is the always-growing form: it returns an uninitialized slot, requires a movable
-`Slice`, and may relocate. `TryPush(arena, s)` grows only when the backing ends at the arena tip (or the
-slice is empty): an in-place capacity bump, so nothing moves; off-tip it returns NULL when full
-(uninitialized slot on success). `TryPush(&b)` is the fixed-capacity form: `FixedSlice` only, never
-allocates or relocates, and returns NULL when full (uninitialized slot). A movable `Slice` must
-name its arena, via `TryPush(arena, s)` or `Push`; `TryPush(movable)` is a compile error. Elements
-are written through the returned pointer: `*Push(arena, s) = v;` (caller must initialize
-`*slot` before reading). An element
-whose contents are produced rather than known up front is written field by field through the
-slot; `New` allocates a standalone object, it does not append. `Reserve(arena, s, n)` grows
-capacity up front to avoid `NULL` checks in fill loops (debug builds still trap on state
-violations). A held slot dies at the next growing call: reacquire it after `TryPush(arena, s)`,
-`Push`/`PushN`/`Reserve`, or reach elements by index with `At(s, i)`.
+`Slice`, and may relocate. `TryPush(arena, s)` requires a movable `Slice` and grows only when the
+backing ends at the arena tip (or the slice is empty): an in-place capacity bump, so nothing
+moves; off-tip it returns NULL when full (uninitialized slot on success). One-arg `TryPush(s)`
+appends without growing on either slice class (including `FixedSlice` and structurally compatible
+hand-written descriptors) and returns NULL when full. `FixedSlice` never allocates or relocates
+via slice ops, and growth operations (`Push`, `TryPush(arena, s)`, `PushN`, `Reserve`,
+`Clone` destination) are compile errors. Elements are written through the returned pointer:
+`*Push(arena, s) = v;` (caller must initialize `*slot` before reading; slots are not zeroed,
+despite the stale `build_element_in_place` test comment). An element whose contents are produced
+rather than known up front is written field by field through the slot; `New` allocates a
+standalone object, it does not append. `Reserve(arena, s, n)` grows capacity up front to avoid
+`NULL` checks in fill loops (debug builds still trap on state violations). A held slot dies at
+the next growing call: reacquire it after `TryPush(arena, s)`, `Push`/`PushN`/`Reserve`, or reach
+elements by index with `At(s, i)`.
 
 `Slice(T)` is a plain descriptor union (`T *data`, `len`, `cap`) that expands directly to an
 anonymous union — no `__typeof__`, no array wrapper. `Slice(struct Point)` and
@@ -92,8 +107,9 @@ Elements are read through `s->data[i]`. Plain descriptor assignment, `memcpy`, a
 compile and alias silently. `SliceFromArray(arena, out, array)` copies a C array into arena
 storage; there is no zero-copy caller-backed view. Two classes, both separate types:
 `FixedSlice` is fixed-capacity only, and ordinary `Slice` is movable (growth may relocate; at
-the tip it extends in place). `Clone` writes through a destination pointer:
-`Clone(arena, out, src[, start[, len]])`.
+the tip it extends in place). `Clone` writes through a movable destination pointer
+(`Clone(arena, out, src[, start[, len]])`); fixed destinations are rejected because fixed
+backing must not be replaced.
 
 Storage/passing rubric: movable `Slice` is stored and passed by pointer (`ints* s = New(arena,
 ints)`; `ints*` struct field), because growth can relocate `data` and a value copy would pin the
@@ -122,20 +138,38 @@ allocated just before, and an unrelated allocation can turn a free into a leak. 
 that looks like a pointless redundant copy, it is usually defending against—or relying on—this
 at-tip property.
 
-**Memory is ASan-poisoned at every logical free point** (`arena_reset`, `arena_trim`,
-`Scoped`/`ScopedTo` exit via `arena_scope_exit`, `arena_release`, `arena_free`, unallocated
-regions). Touching an arena pointer past its logical lifetime is a hard ASan error in `debug`
-builds, not silent corruption. Do not remove those `ASAN_POISON_MEMORY_REGION` calls or
-"simplify" the code they guard — this is the project's main safety net.
+**Memory is ASan-poisoned at logical free points that implement poisoning** (`arena_reset`,
+`Scoped`/`ScopedTo` exit via `arena_scope_exit`, `arena_free`, unallocated regions). Touching an
+arena pointer past its logical lifetime is a hard ASan error in `debug` builds where poisoned, not
+silent corruption. Do not remove those `ASAN_POISON_MEMORY_REGION` calls or "simplify" the code
+they guard — this is the project's main safety net.
+
+Known gaps and stale assumptions to account for before changing arena internals:
+- `arena_release` does not ASan-poison caller-supplied buffers (only self-reserved memory is
+  munmapped); `arena_trim` does not exist despite docs/commit references.
+- On Darwin `arena_os_decommit` (`MADV_FREE`/`MADV_DONTNEED` plus `PROT_NONE`) does not discard or
+  zero pages; re-committed pages retain old bytes, so `NO_INIT` data can observe stale scoped
+  contents. In non-ASan builds only pages above `parent->end` are made inaccessible.
+- `astr_to_cstr` takes `Arena` by value, so a call near the committed end can commit pages
+  without updating the caller's `end` or `Scoped` decommit bookkeeping.
+- Huge-count overflow paths are unchecked in `PushN` (`len + n`), 4-arg `Clone`
+  (`src->len - start`), `arena_init` size rounding, and `arena_alloc_grow` commit rounding.
+  `ARENA_RESERVE_SIZE` smaller than `commit_size` makes `arena_init` fail `mprotect`.
+- `SliceFromArray` const mismatches and some descriptor misuse fixtures rely on compiler warnings
+  under `-Werror` rather than hard `_Static_assert` failures; `Clone(empty)` and
+  `SliceFixed(cap=0)` skip evaluating their `arena` argument. `astr_split` evaluates its
+  separator expression twice.
 
 **Harness layout:** `src/main.c` owns the process: it lazily creates a per-thread default arena
-(`arena_default()`, thread-local, sized by `DEFAULT_ARENA_SIZE`), installs the `ArenaOOM` longjmp
-handler for it, runs the demos, then defers to `utest_main`.
+(`arena_default()`, thread-local, sized by `DEFAULT_ARENA_SIZE`; the Makefile no longer defines it,
+so `src/main.c` falls back to `GB(64)` and the OOM demo in `test_slice` commits ~63 GiB in debug
+runs), installs the `ArenaOOM` longjmp handler for it, runs the demos, then defers to `utest_main`.
 `UTEST_STATE()` lives there too and must stay in exactly one translation unit.
 
 Tests are colocated with what they test rather than in a separate tree — `src/arena_tests.c`,
-`src/astr_tests.c`, and `UTEST` blocks inline in `demo.c`, `adt.h`, and `main.c`. Adding a test
-file or block requires no registration.
+`src/astr_tests.c`, `src/oom_trap_tests.c` (defines `OOM_TRAP` locally before including
+`arena.h`), and `UTEST` blocks inline in `demo.c`, `adt.h`, and `main.c`. Adding a test file or
+block requires no registration.
 
 The one exception is `test/typecheck*`, which holds what a runtime suite cannot: fixtures that
 must (or must not) compile. They deliberately use a non-`.c` extension so `SRC`'s `find` never
@@ -151,7 +185,9 @@ bgen priority queues, both wired to the arena through the `arena_malloc`/`arena_
 
 `.clang-format` is Google-based, `ColumnLimit: 110`, `AlignConsecutiveMacros: true`, and lists
 `INITIALIZER`, `ML99_EVAL`, `vfunc`, `vfuncDefault` as `StatementMacros`; run `clang-format -i` on
-files you touch.
+files you touch. `test/typecheck.sh` still passes the removed
+`-DDEFAULT_ARENA_SIZE=4000000000` flag; the fixtures do not include `src/main.c`, so it is stale
+but currently harmless.
 
 Vendored headers under `include/` are third-party (also listed in `include/.package` for the
 `pkg.sh` fetcher). Prefer changing `src/`, not the vendored copies — `make deps` overwrites them.

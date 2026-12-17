@@ -684,7 +684,8 @@ ARENA_NODISCARD ARENA_INLINE bool _PopOk(bool ok) {
 
 /**
  * Copy `src[start:start+len]` into `out` (shallow; source unchanged,
- * `out` backing replaced). `start`/`len` default to the full range.
+ * `out` backing replaced). `out` must be a movable `Slice`; `src` may be
+ * either slice class. `start`/`len` default to the full range.
  *
  *   ints *c = New(arena, ints);
  *   Clone(arena, c, s);
@@ -698,6 +699,7 @@ ARENA_NODISCARD ARENA_INLINE bool _PopOk(bool ok) {
     isize _cd_len = (length);                                                                               \
     _SliceAssertStatic(_cd_out);                                                                            \
     _SliceAssertStatic(_cd_src);                                                                            \
+    _Static_assert(_Generic(_cd_out->_kind, MovableKind: 1, default: 0), "expected a movable Slice");       \
     _AssertTypesCompatible(*_cd_out->data, *_cd_src->data, "clone element type does not match the source"); \
     Assert((_cd_src->data != NULL || _cd_len == 0) && "Clone needs data to copy");                          \
     Assert(_cd_st >= 0 && _cd_len >= 0 && _cd_st <= _cd_src->len - _cd_len);                                \
@@ -872,7 +874,7 @@ HANDLE_OOM:
   if (flags.mask & _OOM_NULL)
     return NULL;
 #ifdef OOM_TRAP
-  Assert(!OOM_TRAP);
+  Assert(false && "OOM_TRAP: arena allocation failed");
 #else
   jmp_buf* oom = arena->oom;
   Assert(oom);
@@ -1451,7 +1453,7 @@ ARENA_INLINE isize astr_find(astr s, astr needle) {
  * @return Substring view (no allocation)
  */
 ARENA_NODISCARD ARENA_INLINE astr astr_substr(astr s, isize pos, isize len) {
-  Assert(((size_t)pos <= (size_t)s.len) & (len >= 0));
+  Assert(pos >= 0 && pos <= s.len && len >= 0 && "astr_substr: invalid bounds");
   if (len > s.len - pos)
     len = s.len - pos;
   s.data += pos, s.len = len;
@@ -1466,7 +1468,7 @@ ARENA_NODISCARD ARENA_INLINE astr astr_substr(astr s, isize pos, isize len) {
  * @return Substring view (no allocation)
  */
 ARENA_NODISCARD ARENA_INLINE astr astr_slice(astr s, isize p1, isize p2) {
-  Assert(((size_t)p1 <= (size_t)p2) & ((size_t)p1 <= (size_t)s.len));
+  Assert(p1 >= 0 && p2 >= p1 && p1 <= s.len && "astr_slice: invalid bounds");
   if (p2 > s.len)
     p2 = s.len;
   s.data += p1, s.len = p2 - p1;

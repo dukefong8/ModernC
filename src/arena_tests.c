@@ -372,7 +372,24 @@ UTEST(arena, oom_null_returns_null) {
   ASSERT_TRUE(p == NULL);
 }
 
+UTEST(arena, oom_null_flags_and_overflow) {
+  enum { size = 64 };
+  byte mem[size] = {0};
+  Arena arena[] = {arena_init(mem, size)};
+  byte* cur = arena->cur;
+
+  // NO_INIT combines with OOM_NULL; overflow also returns NULL without moving cur.
+  void* p = New(arena, char, size * 2, (ArenaFlag){_NO_INIT | _OOM_NULL});
+  ASSERT_TRUE(p == NULL);
+  void* q = New(arena, int, PTRDIFF_MAX, OOM_NULL);
+  ASSERT_TRUE(q == NULL);
+  ASSERT_EQ(arena->cur, cur);
+}
+
 UTEST(arena, oom_longjmp) {
+#ifdef OOM_TRAP
+  UTEST_SKIP("OOM_TRAP traps instead of longjmp");
+#else
   enum { size = 64 };
   byte mem[size] = {0};
   Arena arena[] = {arena_init(mem, size)};
@@ -388,9 +405,13 @@ UTEST(arena, oom_longjmp) {
     New(arena, char, size * 2);
   }
   ASSERT_EQ(oom_hit, 1);
+#endif
 }
 
 UTEST(arena, oom_longjmp_clears_handler) {
+#ifdef OOM_TRAP
+  UTEST_SKIP("OOM_TRAP has no longjmp handler");
+#else
   enum { size = 64 };
   byte mem[size] = {0};
   Arena arena[] = {arena_init(mem, size)};
@@ -403,6 +424,32 @@ UTEST(arena, oom_longjmp_clears_handler) {
 
   New(arena, char, size * 2);
   ASSERT_TRUE(false);
+#endif
+}
+
+UTEST(arena, oom_longjmp_slice_growth) {
+#ifdef OOM_TRAP
+  UTEST_SKIP("OOM_TRAP traps instead of longjmp");
+#else
+  enum { size = 128 };
+  byte mem[size] = {0};
+  Arena arena[] = {arena_init(mem, size)};
+  ints* s = New(arena, ints);
+  byte* cur = arena->cur;
+
+  jmp_buf jmpbuf;
+  if (ArenaOOM(arena, jmpbuf)) {
+    ASSERT_TRUE(arena->oom == NULL);
+    ASSERT_EQ(s->len, 0);
+    ASSERT_TRUE(s->data == NULL);
+    ASSERT_EQ(s->cap, 0);
+    ASSERT_EQ(arena->cur, cur);
+    return;
+  }
+
+  Reserve(arena, s, 1000);  // OOM in arena_slice_reserve
+  ASSERT_TRUE(false);
+#endif
 }
 
 UTEST(arena, oom_null_still_works_after_full) {
