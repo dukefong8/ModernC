@@ -423,8 +423,80 @@ UTEST(astr, concat_format_slow_head) {
   ASSERT_TRUE(memcmp(r.data, big, 300) == 0);
   ASSERT_TRUE(astr_equals(astr_substr(r, 300, 2), astr("-7")));
 
-  const char* cs = astr_to_cstr(*arena, r);
+  const char* cs = astr_to_cstr(arena, r);
   ASSERT_EQ(strlen(cs), (size_t)r.len);
+}
+
+UTEST(astr, to_cstr_at_tip_rewinds) {
+  enum { size = KB(4) };
+  byte mem[size] = {0};
+  Arena arena[] = {arena_init(mem, size)};
+
+  astr s = astr_format(arena, "hello");
+  byte* before = arena->cur;
+  const char* cs = astr_to_cstr(arena, s);
+
+  // An at-tip string gets its NUL in the unused tail; cur is rewound after.
+  ASSERT_TRUE(cs == s.data);
+  ASSERT_EQ(strcmp(cs, "hello"), 0);
+  ASSERT_TRUE(arena->cur == before);
+}
+
+UTEST(astr, to_cstr_off_tip_reuses_temp_slot) {
+  enum { size = KB(4) };
+  byte mem[size] = {0};
+  Arena arena[] = {arena_init(mem, size)};
+
+  astr s = astr_format(arena, "hello");
+  New(arena, byte, 1, NO_INIT);  // push the tip past s
+  byte* before = arena->cur;
+
+  const char* first = astr_to_cstr(arena, s);
+  ASSERT_EQ(strcmp(first, "hello"), 0);
+  ASSERT_TRUE(first == (const char*)before);
+  ASSERT_TRUE(arena->cur == before);
+
+  // Another call lands on the same temporary slot; only the last survives.
+  const char* second = astr_to_cstr(arena, astr("world"));
+  ASSERT_TRUE(second == first);
+  ASSERT_EQ(strcmp(second, "world"), 0);
+  ASSERT_TRUE(arena->cur == before);
+}
+
+UTEST(astr, to_cstr_empty) {
+  enum { size = KB(4) };
+  byte mem[size] = {0};
+  Arena arena[] = {arena_init(mem, size)};
+
+  byte* before = arena->cur;
+  const char* cs = astr_to_cstr(arena, astr(""));
+  ASSERT_EQ(strlen(cs), 0);
+  ASSERT_TRUE(arena->cur == before);
+}
+
+UTEST(astr, to_cstr_publishes_committed_end) {
+#ifdef OOM_COMMIT
+  Arena arena[] = {arena_init(NULL, MB(8))};
+  byte* end_before = arena->end;
+
+  // Leave less room than the temporary needs so it must commit new pages.
+  New(arena, byte, (isize)(end_before - arena->cur) - 16, NO_INIT);
+  byte* tip = arena->cur;
+  ASSERT_LT(end_before - tip, 64);
+
+  char data[64];
+  memset(data, 'x', sizeof data);
+  const char* cs = astr_to_cstr(arena, (astr){data, (isize)sizeof data});
+
+  ASSERT_GT(arena->end, end_before);
+  ASSERT_TRUE(arena->cur == tip);
+  ASSERT_EQ(strlen(cs), sizeof data);
+  ASSERT_TRUE(memcmp(cs, data, sizeof data) == 0);
+
+  arena_release(arena);
+#else
+  UTEST_SKIP("OOM_COMMIT is not enabled");
+#endif
 }
 
 UTEST(astr, concat_empty_tail) {

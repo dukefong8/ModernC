@@ -1199,16 +1199,19 @@ ARENA_NODISCARD static astr astr_format(Arena* arena, const char* format, ...) {
 /**
  * Convert astr to null-terminated C string.
  *
- * For temporary use - avoids the malloc/strdup + free dance. The arena is
- * passed by value so the caller's cur is not advanced: the result is only
- * valid until the next allocation from that arena, and two calls in one
- * expression land on the same address (only the last one survives).
+ * For temporary use - avoids the malloc/strdup + free dance. The temporary
+ * is allocated at the arena's tail with `cur` restored on return: the result
+ * is only valid until the next allocation from that arena, and two calls in
+ * one expression land on the same address (only the last one survives).
  *
  * Usage:
- *   printf("test: %s\n", astr_to_cstr(*arena, s));
+ *   printf("test: %s\n", astr_to_cstr(arena, s));
  */
-ARENA_NODISCARD ARENA_INLINE const char* astr_to_cstr(Arena arena, astr s) {
-  return astr_concat(&arena, s, astr("\0")).data;
+ARENA_NODISCARD ARENA_INLINE const char* astr_to_cstr(Arena* arena, astr s) {
+  byte* saved = arena->cur;
+  astr result = astr_concat(arena, s, astr("\0"));
+  arena->cur = saved;
+  return result.data;
 }
 
 /**

@@ -150,8 +150,6 @@ Known gaps and stale assumptions to account for before changing arena internals:
 - On Darwin `arena_os_decommit` (`MADV_FREE`/`MADV_DONTNEED` plus `PROT_NONE`) does not discard or
   zero pages; re-committed pages retain old bytes, so `NO_INIT` data can observe stale scoped
   contents. In non-ASan builds only pages above `parent->end` are made inaccessible.
-- `astr_to_cstr` takes `Arena` by value, so a call near the committed end can commit pages
-  without updating the caller's `end` or `Scoped` decommit bookkeeping.
 - Huge-count overflow paths are unchecked in `PushN` (`len + n`), 4-arg `Clone`
   (`src->len - start`), `arena_init` size rounding, and `arena_alloc_grow` commit rounding.
   `ARENA_RESERVE_SIZE` smaller than `commit_size` makes `arena_init` fail `mprotect`.

@@ -120,7 +120,7 @@ astr test_astr(Arena arena[static 1]) {
     s3 = astr_cat_bytes(arena, s1, buf, sizeof(buf));
     printf("test_astr: %.*s\n", S(s3));
 
-    printf("test_astr: %s\n", astr_to_cstr(*arena, s3));
+    printf("test_astr: %s\n", astr_to_cstr(arena, s3));
     int i = 0;
     for (astr_split(it, ",", s3)) {
       printf("|%.*s|\n", S(astr_trim(it.token)));
@@ -130,7 +130,7 @@ astr test_astr(Arena arena[static 1]) {
 
     i = 0;
     for (astr_split_by_char(it, ",| $", s3)) {
-      printf("'%s'\n", astr_to_cstr(*arena, astr_slice(it.token, 0, 10)));
+      printf("'%s'\n", astr_to_cstr(arena, astr_slice(it.token, 0, 10)));
       i++;
     }
     printf("num of token=%d\n", i);
@@ -287,7 +287,7 @@ int main(int argc, const char* argv[]) {
   astr s = test_astr(arena);
   printf("test_astr: %.*s\n", S(s));
 
-  // char* cs = astr_to_cstr(*arena, s);
+  // char* cs = astr_to_cstr(arena, s);
   __autofree char* cs = astr_cstrdup(s);
   for (char* p = cs; *p; ++p) {
     New(arena, char, MB(1), OOM_NULL);
